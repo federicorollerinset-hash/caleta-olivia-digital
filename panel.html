@@ -256,6 +256,13 @@ button, input, select, textarea{ font-family:inherit; }
 .vis-resumen .stat-card .num{ font-size:22px; }
 .vis-nota{ font-size:12px; color:var(--ink-soft); margin-top:14px; }
 .vis-vacio{ padding:20px; color:var(--ink-soft); font-size:13px; }
+.vis-nav{ display:flex; align-items:center; gap:10px; margin:14px 0 0 44px; flex-wrap:wrap; }
+.vis-nav input[type=range]{ flex:1; min-width:140px; accent-color:var(--indigo); cursor:pointer; }
+.vis-nav input[type=range]:disabled{ opacity:.35; cursor:default; }
+.vis-nav button{ padding:5px 11px; font-size:13px; font-weight:600; cursor:pointer; background:var(--bg); color:var(--ink-soft); border:1px solid var(--line); border-radius:20px; }
+.vis-nav button:hover:not(:disabled){ color:var(--indigo); border-color:var(--indigo); }
+.vis-nav button:disabled{ opacity:.35; cursor:default; }
+.vis-nav .vis-rango{ font-size:12px; color:var(--ink-soft); white-space:nowrap; }
 
 
 /* --- editor de nota tipo Word --- */
@@ -563,6 +570,8 @@ button, input, select, textarea{ font-family:inherit; }
               </div>
             </div>
             <div id="vis-grafico"><div class="vis-vacio">Cargando...</div></div>
+            <div class="vis-nav" id="vis-nav" style="display:none;"></div>
+            <div id="vis-resumen"></div>
             <div class="vis-top" id="vis-top"></div>
           </div>
         </div>
@@ -1495,9 +1504,13 @@ function sumaVisitas(ini, fin){
   return t;
 }
 
-function periodosVisitas(tab){
-  const hoy = _hoyAR();
-  const h = new Date(hoy);
+let _visOffset = 0; // cuántos períodos (días / semanas / meses) está corrida la ventana hacia atrás
+
+function periodosVisitas(tab, off){
+  off = off || 0;
+  const hoyReal = _hoyAR();
+  const hoy = hoyReal - (tab === 'dias' ? off : 0) * DIA_MS;
+  const h = new Date(hoyReal);
   const out = [];
   if(tab === 'dias'){
     for(let i = 29; i >= 0; i--){
@@ -1505,13 +1518,13 @@ function periodosVisitas(tab){
       out.push({ ini:t, fin:t, label:_ddmm(t), tip:_ddmm(t) + '/' + new Date(t).getUTCFullYear() });
     }
   } else if(tab === 'semanas'){
-    const lunes = hoy - ((h.getUTCDay() + 6) % 7) * DIA_MS;
+    const lunes = hoyReal - ((h.getUTCDay() + 6) % 7) * DIA_MS - off * 7 * DIA_MS;
     for(let i = 11; i >= 0; i--){
       const ini = lunes - i*7*DIA_MS, fin = ini + 6*DIA_MS;
       out.push({ ini, fin, label:_ddmm(ini), tip:'Semana del ' + _ddmm(ini) + ' al ' + _ddmm(fin) });
     }
   } else {
-    const y = h.getUTCFullYear(), m = h.getUTCMonth();
+    const y = h.getUTCFullYear(), m = h.getUTCMonth() - off;
     for(let i = 11; i >= 0; i--){
       const ini = Date.UTC(y, m-i, 1), fin = Date.UTC(y, m-i+1, 0);
       const x = new Date(ini), mes = x.getUTCMonth(), anio = x.getUTCFullYear();
@@ -1522,7 +1535,7 @@ function periodosVisitas(tab){
       });
     }
   }
-  out.forEach(p => { p.actual = hoy >= p.ini && hoy <= p.fin; });
+  out.forEach(p => { p.actual = hoyReal >= p.ini && hoyReal <= p.fin; });
   return out;
 }
 
@@ -1621,6 +1634,7 @@ function renderNotasDia(){
 
 function cambiarVisTab(tab){
   _visTab = tab;
+  _visOffset = 0;
   renderVisitas();
 }
 
@@ -1638,7 +1652,23 @@ function renderVisitas(){
   for(const f in _visDatos){ if(_visDatos[f] > mejorV){ mejorV = _visDatos[f]; mejorF = f; } }
   const desde = Object.keys(_visDatos).sort()[0];
 
-  const ps = periodosVisitas(_visTab);
+  // cuánto se puede retroceder según el primer día con datos
+  let maxBack = 0;
+  if(desde){
+    const d0 = _ms(desde);
+    if(_visTab === 'dias') maxBack = Math.max(0, Math.floor((hoy - d0) / DIA_MS) - 29);
+    else if(_visTab === 'semanas'){
+      const lunesHoy = hoy - ((h.getUTCDay() + 6) % 7) * DIA_MS;
+      const lunes0 = d0 - ((new Date(d0).getUTCDay() + 6) % 7) * DIA_MS;
+      maxBack = Math.max(0, Math.round((lunesHoy - lunes0) / (7 * DIA_MS)) - 11);
+    } else {
+      const x0 = new Date(d0);
+      maxBack = Math.max(0, (h.getUTCFullYear() * 12 + h.getUTCMonth()) - (x0.getUTCFullYear() * 12 + x0.getUTCMonth()) - 11);
+    }
+  }
+  _visOffset = Math.min(Math.max(0, _visOffset), maxBack);
+
+  const ps = periodosVisitas(_visTab, _visOffset);
   const vals = ps.map(p => sumaVisitas(p.ini, p.fin));
   const max = Math.max(...vals, 0);
   const raw = Math.max(1, max / 4);
@@ -1661,7 +1691,41 @@ function renderVisitas(){
 
   cont.innerHTML = `
     <div class="vis-plot">${lineas}<div class="vis-barras">${barras}</div></div>
-    <div class="vis-eje">${eje}</div>
+    <div class="vis-eje">${eje}</div>`;
+
+  // barra de desplazamiento (se crea una sola vez; después solo se actualiza, para no cortar el arrastre)
+  const nav = document.getElementById('vis-nav');
+  if(nav){
+    if(!document.getElementById('vis-slider')){
+      nav.innerHTML = '<button type="button" id="vis-ant" title="Ver antes">◀</button>' +
+        '<input type="range" id="vis-slider" min="0" step="1" aria-label="Desplazar el gráfico en el tiempo">' +
+        '<button type="button" id="vis-sig" title="Ver después">▶</button>' +
+        '<button type="button" id="vis-hoy">Hoy</button>' +
+        '<span class="vis-rango" id="vis-rango"></span>';
+      const salto = () => _visTab === 'dias' ? 7 : _visTab === 'semanas' ? 4 : 3;
+      document.getElementById('vis-slider').addEventListener('input', e => {
+        _visOffset = Number(e.target.max) - Number(e.target.value);
+        renderVisitas();
+      });
+      document.getElementById('vis-ant').onclick = () => { _visOffset += salto(); renderVisitas(); };
+      document.getElementById('vis-sig').onclick = () => { _visOffset = Math.max(0, _visOffset - salto()); renderVisitas(); };
+      document.getElementById('vis-hoy').onclick = () => { _visOffset = 0; renderVisitas(); };
+    }
+    const sl = document.getElementById('vis-slider');
+    sl.max = maxBack;
+    sl.value = maxBack - _visOffset;
+    sl.disabled = maxBack === 0;
+    document.getElementById('vis-ant').disabled = _visOffset >= maxBack;
+    document.getElementById('vis-sig').disabled = _visOffset <= 0;
+    document.getElementById('vis-hoy').disabled = _visOffset === 0;
+    const p0 = ps[0], p1 = ps[ps.length - 1];
+    const f = ms => _ddmm(ms) + '/' + String(new Date(ms).getUTCFullYear()).slice(2);
+    document.getElementById('vis-rango').textContent = f(p0.ini) + ' – ' + f(Math.min(p1.fin, _hoyAR()));
+    nav.style.display = '';
+  }
+
+  const res = document.getElementById('vis-resumen');
+  if(res) res.innerHTML = `
     <div class="vis-resumen">
       <div class="stat-card"><div class="num">${_num(hoyV)}</div><div class="lbl">Hoy</div></div>
       <div class="stat-card"><div class="num">${_num(semV)}</div><div class="lbl">Esta semana</div></div>
